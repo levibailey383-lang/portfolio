@@ -107,7 +107,6 @@ ul.chips li{border:1px solid var(--ink);padding:2px 9px;font-size:14px;margin:0}
 .tel .hov span{position:absolute;left:10px;top:8px;font-size:12px;font-weight:600}
 .tel canvas{display:block;width:100%;height:300px;color:var(--ink)}
 .nhint{color:var(--mute);font-size:15px;margin:0 0 10px}
-.pad canvas{display:block;width:min(100%,240px);aspect-ratio:1;background:#ffe58a;box-shadow:2px 3px 0 var(--ink);touch-action:none;cursor:crosshair;margin-bottom:14px}
 .nmsg{font-size:14px;color:var(--mute);min-height:1.4em;margin-top:10px}
 .adm{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:14px;margin-top:16px}
 .adm-n{display:flex;flex-direction:column;gap:6px;font-size:13px}.adm-n img{width:100%;aspect-ratio:1;background:#ffe58a;border:1px solid var(--ink)}
@@ -248,9 +247,8 @@ const SLIDES=[
 <div class="mail">levibailey383@gmail.com</div>
 <div class="btns"><a class="btn" href="mailto:levibailey383@gmail.com">Email Levi</a><button class="btn o" type="button" data-copy="levibailey383@gmail.com">Copy email</button></div>
 <h2 class="sub" style="margin-top:28px">Leave A Note</h2>
-<p class="nhint">Draw something and the arm will stick it on the wall.</p>
-<div class="pad"><canvas width="440" height="440" role="img" aria-label="Sticky note drawing pad"></canvas></div>
-<div class="btns"><button class="btn" type="button" data-note="stick">Stick It On The Wall</button><button class="btn o" type="button" data-note="clear">Clear</button></div>
+<p class="nhint">The arm will hand you a sticky note to draw on, then stick it on the wall.</p>
+<div class="btns nbtns"><button class="btn" type="button" data-note="start">Leave A Note</button></div>
 <p class="nmsg" role="status"></p>`}
 ];
 
@@ -1392,38 +1390,29 @@ const NOTES=(()=>{
   }
   return{init,add,list,on(f){subs.push(f);f(list())},get online(){return!!db},get db(){return db}};
 })();
-/* the visitor's note: save it, then the arm carries it from the deck to the wall */
-async function stickNoteFlow(img){
-  const id='mine-'+Date.now();
-  if(arm)arm.holdNote(id);
-  await NOTES.add(img,id);
+/* visitor notes: the arm hands you a post-it, you draw on it, it goes on the wall */
+let noteBusy=false,noteMode='idle';
+function noteUI(mode,text){
+  noteMode=mode;const box=slide.querySelector('.nbtns'),hint=slide.querySelector('.nhint'),msg=slide.querySelector('.nmsg');if(!box)return;
+  if(text!==undefined)msg.textContent=text;
+  if(mode==='idle'){hint.textContent='The arm will hand you a sticky note to draw on, then stick it on the wall.';box.innerHTML='<button class="btn" type="button" data-note="start">Leave A Note</button>'}
+  if(mode==='wait'){box.querySelectorAll('button').forEach(b=>b.disabled=true)}
+  if(mode==='draw'){hint.textContent='Draw on the note the arm is holding.';box.innerHTML='<button class="btn" type="button" data-note="stick">Stick It On The Wall</button><button class="btn o" type="button" data-note="clear">Clear</button><button class="btn o" type="button" data-note="cancel">Cancel</button>'}
+}
+async function noteAction(act){
   if(!arm)return;
-  while(busy)await wait(200);
-  busy=true;
-  try{await arm.calm();await arm.stickNote(id);await arm.rest()}finally{busy=false}
-  if(queued!==null){const q=queued;queued=null;fetchSlide(q)}
+  if(act==='clear'){arm.clearNote();noteUI('draw','');return}
+  if(act==='start'){if(noteBusy||busy)return;noteBusy=busy=true;noteUI('wait','');await arm.calm();await arm.offerNote();noteUI('draw','');return}
+  if(act==='cancel'){noteUI('wait');await arm.cancelNote();await arm.rest();noteBusy=busy=false;noteUI('idle','');afterNote();return}
+  if(act==='stick'){const img=arm.noteImage();if(!img){noteUI('draw','Draw something first.');return}
+    if(!safeImg(img)){noteUI('draw','That drawing is too detailed to save. Try something simpler.');return}
+    noteUI('wait','');const id='mine-'+Date.now();arm.holdNote(id);await NOTES.add(img,id);await arm.placeNote(id);await arm.rest();noteBusy=busy=false;
+    noteUI('idle',NOTES.online?'Thanks! Your note is on the wall. Everyone else will see it once Levi approves it.':'Thanks! Your note is on the wall.');afterNote()}
 }
+function afterNote(){if(queued!==null){const q=queued;queued=null;fetchSlide(q)}}
+slide.addEventListener('click',e=>{const b=e.target.closest('[data-note]');if(b&&!b.disabled)noteAction(b.dataset.note)});
 const safeImg=s=>typeof s==='string'&&/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(s)&&s.length<60000;
-function startPad(){
-  const pad=slide.querySelector('.pad canvas');if(!pad)return;
-  const g=pad.getContext('2d'),msg=slide.querySelector('.nmsg'),stick=slide.querySelector('[data-note=stick]'),clr=slide.querySelector('[data-note=clear]');
-  let drawing=false,lx=0,ly=0,ink=0;
-  g.lineCap=g.lineJoin='round';g.lineWidth=9;g.strokeStyle='#111';
-  const pt=e=>{const r=pad.getBoundingClientRect();return[(e.clientX-r.left)/r.width*pad.width,(e.clientY-r.top)/r.height*pad.height]};
-  pad.addEventListener('pointerdown',e=>{drawing=true;pad.setPointerCapture(e.pointerId);[lx,ly]=pt(e);g.beginPath();g.arc(lx,ly,4.5,0,7);g.fillStyle='#111';g.fill();ink++;e.preventDefault()});
-  pad.addEventListener('pointermove',e=>{if(!drawing)return;const[x,y]=pt(e);g.beginPath();g.moveTo(lx,ly);g.lineTo(x,y);g.stroke();lx=x;ly=y;ink++});
-  const end=()=>{drawing=false};pad.addEventListener('pointerup',end);pad.addEventListener('pointercancel',end);
-  clr.addEventListener('click',()=>{g.clearRect(0,0,pad.width,pad.height);ink=0;msg.textContent=''});
-  stick.addEventListener('click',async()=>{
-    if(ink<3){msg.textContent='Draw something first.';return}
-    const out=document.createElement('canvas');out.width=out.height=160;out.getContext('2d').drawImage(pad,0,0,160,160);
-    const img=out.toDataURL('image/png');if(!safeImg(img)){msg.textContent='That note is too detailed to save. Try a simpler drawing.';return}
-    stick.disabled=clr.disabled=true;msg.textContent=arm?'The arm is sticking your note on the wall.':'Saving your note.';
-    await stickNoteFlow(img);
-    g.clearRect(0,0,pad.width,pad.height);ink=0;stick.disabled=clr.disabled=false;
-    msg.textContent=NOTES.online?'Thanks! Your note is on the wall. Everyone else will see it once Levi approves it.':'Thanks! Your note is on the wall.';
-  });
-}
+
 /* private admin view at #admin: approve, remove or clear notes (Levi's Google account only) */
 async function showAdmin(){
   crt.classList.add('gone');idle.style.opacity=0;slide.dataset.id='admin';label(-1);
@@ -1465,7 +1454,7 @@ function render(i){
     slide.querySelector('.view').innerHTML=v?drawing(s.alt.fig):drawing(s.fig);
     slide.querySelector('figcaption .cap').textContent=v?s.alt.cap:s.cap;
     const n=slide.querySelector('figcaption .cap+span:not(.tog)');if(n)n.hidden=v;if(!v)startPlot()}));
-  startPlot();startPad();WH.go(s.id==='tiny-whoop');WH.wake();
+  startPlot();if(s.id==='contact')noteUI(noteMode==='idle'?'idle':noteMode);WH.go(s.id==='tiny-whoop');WH.wake();
   screen.scrollTop=0;
 }
 function label(i){$('#eject').disabled=i<0;$('#pwr').classList.toggle('on',i>=0)}
@@ -1508,6 +1497,7 @@ async function ejectNow(){
   await off;cur=-1;label(-1);history.replaceState(null,'',location.pathname+location.search);
 }
 async function fetchSlide(i){
+  if(noteMode==='draw'){queued=i;noteAction('cancel');return}
   if(busy){queued=i;return}
   if(!arm){render(i);cur=i;label(i);crt.classList.add('gone');history.replaceState(null,'','#'+SLIDES[i].id);return}
   await arm.calm();
@@ -1871,29 +1861,52 @@ function buildArm(){
   /* a held tape follows the tool, lying flat, label toward the viewer at the rack */
   let held=null;
   function carry(){
-    if(heldNote){const r=Math.hypot(S.x,S.z)||1;heldNote.position.set(S.x+S.x/r*.05,S.y-.02,S.z+S.z/r*.05+.03)}
+    if(heldNote){const r=Math.hypot(S.x,S.z)||1,d=Math.min(1,Math.max(0,-S.pitch/(Math.PI/2)));heldNote.position.set(S.x+S.x/r*.06*(1-d),S.y-.02-.03*d,S.z+S.z/r*.06*(1-d)+.03*(1-d));const g=Math.max(0,1-V(S.x,S.y,S.z).distanceTo(HOLD)/1.1);heldNote.rotation.set(-Math.PI/2*d-.17*(1-d),0,0);heldNote.scale.setScalar(1+1.4*g);heldNote.position.y-=.13*g}
     if(!held)return;const r=Math.hypot(S.x,S.z)||1,ux=S.x/r,uz=S.z/r;
     held.position.set(S.x+ux*TL/2,S.y,S.z+uz*TL/2);held.rotation.set(0,Math.atan2(uz,-ux),0);
   }
   const rackEnd=i=>rackPos(i).add(V(TL/2,0,0));
   const slotIn=()=>V(FACE-.13,SY,0),slotOut=()=>V(FACE-TL-.07,SY,0);
-  /* ---------- notes wall: post-its on the back wall, right of the arm ---------- */
-  const NOTE=.15,noteGeo=new THREE.PlaneGeometry(NOTE,NOTE),noteMeshes=new Map(),noteHold=new Set();
-  const slotPos=k=>{const c=k%6,r=Math.floor(k/6);return V(.42+c*.19,1.92-r*.19,WZ+.004)};
-  const hashRot=id=>{let h=0;for(const ch of String(id))h=(h*31+ch.charCodeAt(0))|0;return((h%100)/100)*.16-.08};
+  /* ---------- notes: a post-it pad on the deck; the arm hands you a note to draw on, then sticks it on the back wall ---------- */
+  const NOTE=.18,noteGeo=new THREE.PlaneGeometry(NOTE,NOTE),noteMeshes=new Map(),noteHold=new Set();
+  const PADP=V(FACE+.2,.34,.08);
+  edged(mk(new THREE.BoxGeometry(.16,.035,.16),new THREE.MeshStandardMaterial({color:0xffe58a,roughness:.8}),[PADP.x,PADP.y+.0175,PADP.z],[0,.2,0],scene));
+  const seeded=id=>{let h=1779033703;for(const ch of String(id))h=Math.imul(h^ch.charCodeAt(0),3432918353),h=h<<13|h>>>19;return()=>{h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);return((h^=h>>>16)>>>0)/4294967296}};
+  /* loose cloud right of the arm: each note tries a few random spots and keeps the one farthest from the others */
+  function cloudSpots(list){
+    const out=[];list.forEach((n,k)=>{const r=seeded(n.sid||n.id);let best=null,bd=-1;
+      for(let c=0;c<14;c++){const a=r()*Math.PI*2,q=Math.sqrt(r()),x=.97+Math.cos(a)*q*.62,y=1.5+Math.sin(a)*q*.42;
+        const d=out.reduce((m,o)=>Math.min(m,Math.hypot(o.p.x-x,o.p.y-y)),9);if(d>bd){bd=d;best=V(x,y,0)}}
+      best.z=WZ+.004+k*.0009;out.push({p:best,rot:(r()-.5)*.55})});return out;
+  }
   function noteTex(img){
     const t=tex(160,160,(x,w,h)=>{x.fillStyle='#ffe58a';x.fillRect(0,0,w,h);x.fillStyle='rgba(0,0,0,.06)';x.fillRect(0,0,w,18)});
-    if(safeImg(img)){const im=new Image();im.onload=()=>{const x=t.image.getContext('2d');x.drawImage(im,6,10,148,148);t.needsUpdate=true};im.src=img}return t;
+    if(safeImg(img)){const im=new Image();im.onload=()=>{t.image.getContext('2d').drawImage(im,0,0,160,160);t.needsUpdate=true};im.src=img}return t;
   }
-  function noteMesh(n){const m=new THREE.Mesh(noteGeo,new THREE.MeshStandardMaterial({map:noteTex(n.img),roughness:.85}));m.receiveShadow=true;m.rotation.z=hashRot(n.id);scene.add(m);return m}
-  let noteList=[];
+  function noteMesh(n){const m=new THREE.Mesh(noteGeo,new THREE.MeshStandardMaterial({map:noteTex(n.img),roughness:.85}));m.receiveShadow=true;m.castShadow=true;scene.add(m);return m}
+  let noteList=[],spots=[];
   function layoutNotes(list){
-    noteList=list;const keep=new Set(list.map(n=>n.id));
+    noteList=list;spots=cloudSpots(list);const keep=new Set(list.map(n=>n.id));
     for(const[id,m]of noteMeshes)if(!keep.has(id)){scene.remove(m);m.material.map.dispose();m.material.dispose();noteMeshes.delete(id)}
-    list.forEach((n,k)=>{if(noteHold.has(n.id))return;let m=noteMeshes.get(n.id);if(!m){m=noteMesh(n);noteMeshes.set(n.id,m)}m.position.copy(slotPos(k))});
+    list.forEach((n,k)=>{if(noteHold.has(n.id))return;let m=noteMeshes.get(n.id);if(!m){m=noteMesh(n);noteMeshes.set(n.id,m)}m.position.copy(spots[k].p);m.rotation.set(0,0,spots[k].rot)});
   }
   NOTES.on(layoutNotes);NOTES.init();
-  let heldNote=null;
+
+  /* the note in the arm's grip: drawable texture (yellow plus a transparent ink layer for saving) */
+  let heldNote=null,inkC=null,inkN=0,noteDraw=false;
+  const heldTex=()=>{const c=heldNote.material.map.image,x=c.getContext('2d');x.fillStyle='#ffe58a';x.fillRect(0,0,512,512);x.fillStyle='rgba(0,0,0,.06)';x.fillRect(0,0,512,56);x.drawImage(inkC,0,0);heldNote.material.map.needsUpdate=true};
+  function makeHeld(){
+    inkC=document.createElement('canvas');inkC.width=inkC.height=512;inkN=0;
+    heldNote=new THREE.Mesh(noteGeo,new THREE.MeshStandardMaterial({map:tex(512,512,()=>{}),roughness:.85}));heldNote.castShadow=true;scene.add(heldNote);heldTex();
+  }
+  const HOLD=V(.3,1.35,1.95);
+  /* drawing on the held note with the pointer, ahead of every other handler */
+  const notePt=e=>{if(!heldNote||!noteDraw)return null;ray.setFromCamera(toNdc(e),camera);const h=ray.intersectObject(heldNote,false)[0];return h?[h.uv.x*512,(1-h.uv.y)*512]:null};
+  let pen=null;
+  const inkLine=(a,b)=>{const x=inkC.getContext('2d');x.strokeStyle='#111';x.lineWidth=13;x.lineCap=x.lineJoin='round';x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke();inkN++;heldTex()};
+  cv.addEventListener('pointerdown',e=>{if(!noteDraw)return;e.stopImmediatePropagation();const p=notePt(e);if(!p)return;pen=p;cv.setPointerCapture(e.pointerId);inkLine(p,[p[0]+.1,p[1]])},true);
+  cv.addEventListener('pointermove',e=>{if(!noteDraw)return;e.stopImmediatePropagation();const p=notePt(e);cv.style.cursor=p?'crosshair':'';if(pen&&p){inkLine(pen,p);pen=p}},true);
+  const penUp=e=>{if(!noteDraw)return;e.stopImmediatePropagation();pen=null};cv.addEventListener('pointerup',penUp,true);cv.addEventListener('pointercancel',penUp,true);
   const api={
     goRack:i=>travel(rackEnd(i).add(V(TL+.06,0,0))),
     async pullFromRack(i){const p=rackEnd(i);await tween({x:p.x+.08},260);await tween({x:p.x},260);await wait(80);held=tapes[i];held.userData.home=false;await tween({x:p.x+TL+.06},520)},
@@ -1902,14 +1915,25 @@ function buildArm(){
     async pullFromSlot(i){led.material=ledOff;const s=slotIn();await tween({x:s.x-.1},200);await tween({x:s.x},240);await wait(80);held=tapes[i];await tween({x:slotOut().x},520)},
     async pushIntoSlot(){await tween({x:slotIn().x},560);held=null;led.material=ledOn;await wait(60);await tween({x:slotIn().x-.12},220)},
     rest:()=>travel(REST,REST.pitch),
+    async offerNote(){
+      await travel(V(PADP.x,PADP.y+.1,PADP.z),-Math.PI/2);await tween({y:PADP.y+.045},260);makeHeld();await wait(120);await tween({y:PADP.y+.14},260);
+      await travel(HOLD,.15);noteDraw=true;cv.style.touchAction='none';
+    },
+    clearNote(){if(!inkC)return;inkC.getContext('2d').clearRect(0,0,512,512);inkN=0;heldTex()},
+    noteImage(){if(!inkC||inkN<3)return null;const o=document.createElement('canvas');o.width=o.height=160;o.getContext('2d').drawImage(inkC,0,0,160,160);return o.toDataURL('image/png')},
     holdNote(id){noteHold.add(id)},
-    async stickNote(id){
-      const k=noteList.findIndex(n=>n.id===id),n=noteList[k];if(!n){noteHold.delete(id);return}
-      await travel(slotOut());heldNote=noteMesh(n);heldNote.rotation.set(0,0,0);await wait(250);
-      const sp=slotPos(k);await travel(V(sp.x,sp.y-.02,sp.z+.24),0);
-      await tween({z:sp.z+.13},280);
-      noteHold.delete(id);noteMeshes.set(id,heldNote);heldNote.position.copy(sp);heldNote.rotation.set(0,0,hashRot(id));heldNote=null;
-      await tween({nod:.3},160);await tween({nod:0},200);await tween({z:sp.z+.3},260);
+    async placeNote(id){
+      noteDraw=false;cv.style.cursor='';cv.style.touchAction='';
+      const k=noteList.findIndex(n=>n.id===id);if(k<0){scene.remove(heldNote);heldNote=null;return}
+      const sp=spots[k];await travel(V(sp.p.x,sp.p.y-.02,sp.p.z+.26),0);
+      await tween({z:sp.p.z+.13},300);
+      const old=heldNote;heldNote=null;noteHold.delete(id);old.position.copy(sp.p);old.rotation.set(0,0,sp.rot);
+      const m=noteMesh(noteList[k]);m.position.copy(sp.p);m.rotation.set(0,0,sp.rot);noteMeshes.set(id,m);scene.remove(old);
+      await tween({nod:.3},160);await tween({nod:0},200);await tween({z:sp.p.z+.32},260);
+    },
+    async cancelNote(){
+      noteDraw=false;cv.style.cursor='';cv.style.touchAction='';
+      await travel(V(PADP.x,PADP.y+.14,PADP.z),-Math.PI/2);await tween({y:PADP.y+.05},240);scene.remove(heldNote);heldNote=null;await tween({y:PADP.y+.14},220);
     },
     async nod(){await tween({nod:.42},300);await tween({nod:0},280);await tween({nod:.22},200);await tween({nod:0},240)},
     async shake(){eyeMode='dart';for(const a of[.45,-.45,.35,-.3,0])await tween({shake:a},130);eyeMode=''},
